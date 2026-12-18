@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigitalOcean Droplet Limit Checker</title>
+<style>
+  :root{
+    --bg:#f6f7fb; --card:#ffffff; --text:#1a1d29; --muted:#6b7280;
+    --border:#e5e7eb; --accent:#0069ff; --accent-2:#0054cc;
+    --ok-bg:#eafaf0; --ok-text:#0a7a3d;
+    --warn-bg:#fff4e5; --warn-text:#9a5b00;
+    --err-bg:#fdecec; --err-text:#b42318;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0f1115; --card:#171a21; --text:#e8e9ed; --muted:#9aa0ab;
+      --border:#2a2e38; --accent:#4d9bff; --accent-2:#2f7fe6;
+      --ok-bg:#0f2a1c; --ok-text:#5fd98c;
+      --warn-bg:#2e2410; --warn-text:#f2b84b;
+      --err-bg:#311518; --err-text:#ff8a80;
+    }
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    background:var(--bg); color:var(--text); min-height:100vh;
+    padding:32px 16px;
+  }
+  .wrap{max-width:720px;margin:0 auto}
+  h1{font-size:1.4rem;margin:0 0 4px}
+  p.sub{color:var(--muted);margin:0 0 24px;font-size:.92rem}
+  .card{
+    background:var(--card); border:1px solid var(--border); border-radius:12px;
+    padding:20px; margin-bottom:20px;
+  }
+  textarea{
+    width:100%; min-height:90px; border-radius:8px; border:1px solid var(--border);
+    background:transparent; color:var(--text); padding:10px; font-family:monospace;
+    font-size:.85rem; resize:vertical;
+  }
+  label{font-size:.85rem; color:var(--muted); display:block; margin-bottom:6px}
+  button{
+    background:var(--accent); color:#fff; border:none; border-radius:8px;
+    padding:10px 18px; font-size:.9rem; cursor:pointer; margin-top:10px;
+  }
+  button:hover{background:var(--accent-2)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .row{display:flex; gap:10px; flex-wrap:wrap; align-items:center}
+  table{width:100%; border-collapse:collapse; margin-top:4px}
+  th,td{text-align:left; padding:8px 6px; border-bottom:1px solid var(--border); font-size:.85rem}
+  th{color:var(--muted); font-weight:600}
+  .badge{padding:3px 8px; border-radius:999px; font-size:.75rem; font-weight:600; white-space:nowrap}
+  .ok{background:var(--ok-bg); color:var(--ok-text)}
+  .warn{background:var(--warn-bg); color:var(--warn-text)}
+  .err{background:var(--err-bg); color:var(--err-text)}
+  .note{font-size:.8rem;color:var(--muted);margin-top:16px;line-height:1.5}
+  code{background:var(--border);padding:1px 5px;border-radius:4px;font-size:.85em}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>DigitalOcean Droplet Limit Checker</h1>
+  <p class="sub">Cek apakah akun DigitalOcean kena limit 3 atau 10 droplet, langsung dari browser. Token tidak dikirim atau disimpan ke server mana pun.</p>
+
+  <div class="card">
+    <label for="tokens">API Token (satu per baris, bisa lebih dari satu)</label>
+    <textarea id="tokens" placeholder="dop_v1_xxxxxxxxxxxxxxxxxxxxxxxx"></textarea>
+    <div class="row">
+      <button id="checkBtn" onclick="runCheck()">Cek Sekarang</button>
+      <span id="status" style="font-size:.85rem;color:var(--muted)"></span>
+    </div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <table id="resultTable">
+      <thead>
+        <tr><th>Token</th><th>Kategori</th><th>Limit</th><th>Aktif</th><th>Email / Error</th></tr>
+      </thead>
+      <tbody id="resultBody"></tbody>
+    </table>
+  </div>
+
+  <div class="note">
+    Catatan: permintaan dikirim langsung dari browser Anda ke <code>api.digitalocean.com</code>.
+    Jika muncul error terkait CORS, berarti DigitalOcean memblokir permintaan langsung dari browser untuk domain ini —
+    solusinya perlu proxy kecil (misalnya Cloudflare Worker) di antara halaman ini dan API DigitalOcean.
+  </div>
+</div>
+
+<script>
+function mask(t){ return t.length > 12 ? t.slice(0,6) + "..." + t.slice(-4) : t; }
+
+async function checkOne(token){
+  const row = { token: mask(token), kategori: "-", limit: "-", droplets: "-", info: "" };
+  try{
+    const accRes = await fetch("https://api.digitalocean.com/v2/account", {
+      headers: { "Authorization": "Bearer " + token }
+    });
+    if (accRes.status === 401){ row.info = "Token tidak valid / dicabut"; row.err = true; return row; }
+    if (accRes.status === 429){ row.info = "Terkena rate limit, coba lagi nanti"; row.err = true; return row; }
+    if (!accRes.ok){ row.info = "HTTP " + accRes.status; row.err = true; return row; }
+    const acc = (await accRes.json()).account;
+    row.limit = acc.droplet_limit;
+    row.info = acc.email || "";
+    row.kategori = acc.droplet_limit === 3 ? "3 DROPLETS" : acc.droplet_limit === 10 ? "10 DROPLETS" : ("LAINNYA (" + acc.droplet_limit + ")");
+
+    try{
+      const dRes = await fetch("https://api.digitalocean.com/v2/droplets?per_page=1", {
+        headers: { "Authorization": "Bearer " + token }
+      });
+      if (dRes.ok){ row.droplets = (await dRes.json()).meta.total; }
+    }catch(e){}
+  }catch(e){
+    row.info = "Gagal menghubungi API (kemungkinan diblokir CORS)";
+    row.err = true;
+  }
+  return row;
+}
+
+async function runCheck(){
+  const raw = document.getElementById("tokens").value;
+  const tokens = [...new Set(raw.split("\\n").map(s=>s.trim()).filter(Boolean))];
+  const btn = document.getElementById("checkBtn");
+  const status = document.getElementById("status");
+  const body = document.getElementById("resultBody");
+  const card = document.getElementById("resultCard");
+
+  if (tokens.length === 0){ status.textContent = "Masukkan minimal satu token."; return; }
+
+  btn.disabled = true;
+  status.textContent = "Mengecek " + tokens.length + " token...";
+  body.innerHTML = "";
+  card.style.display = "block";
+
+  for (const t of tokens){
+    const r = await checkOne(t);
+    const tr = document.createElement("tr");
+    const badgeClass = r.err ? "err" : (r.kategori === "3 DROPLETS" ? "warn" : "ok");
+    tr.innerHTML =
+      "<td>" + r.token + "</td>" +
+      "<td><span class='badge " + badgeClass + "'>" + r.kategori + "</span></td>" +
+      "<td>" + r.limit + "</td>" +
+      "<td>" + r.droplets + "</td>" +
+      "<td>" + r.info + "</td>";
+    body.appendChild(tr);
+  }
+
+  status.textContent = "Selesai.";
+  btn.disabled = false;
+}
+</script>
+</body>
+</html>
